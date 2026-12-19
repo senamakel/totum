@@ -1512,6 +1512,8 @@ class Run:
         """For the proof inside `increases`: the atoms that had a value around it."""
         self.free: int | None = None
         """For the proof inside `increases`: the unknown that runs over the interval."""
+        self.increased: list[tuple[int, Polynomial, Polynomial, Polynomial]] = []
+        """Each `increases` step of this proof: the unknown that runs, the ends, and the formula."""
 
     def _waves_follow(self) -> None:
         """A wave has a value wherever its angle has one, so it is there with the angle.
@@ -2104,6 +2106,7 @@ class Run:
         # The same atoms at the two ends, which are not points that the proof inside spoke of.
         _ask(_atoms_in(gap) <= self.exist, "the polynomial may have no value at an end")
         self.facts.append((">=", gap))
+        self.increased.append((by, low, high, poly))
 
     def _use(self, number: Json, which: Json, into: Json, given: Json, bounds: Json) -> None:
         """What another statement about numbers says, for other formulas."""
@@ -2603,6 +2606,8 @@ class Statement:
     """For "each_n": the unknowns that are other numbers for each n."""
     grows: int | None = None
     """For "each_n": the unknown among them that is as large as you like."""
+    root_at: int = -1
+    """For "root": the unknown that stands for the root."""
     time: Fraction | None = None
     """For "encloses": how long the motion is followed, from the start."""
     endings: list[Ending] = field(default_factory=list)
@@ -2610,6 +2615,8 @@ class Statement:
     open: str = ""
     """What is still to be shown, for a statement that is stated and not shown. It has no proof,
     and is not checked. What a proof reads of it rests on it: see `check`."""
+    weight: Polynomial | None = None
+    """For "no_closed_orbit": the formula that the two rates are weighed by."""
     sure: bool = False
     """That the moment of `goal` comes, as the motion does not end before it. "reaches" shows
     that, for the unknowns that it follows. "joined" passes it on from what it waits for, but only
@@ -2641,12 +2648,14 @@ _FIELDS = {
     "returns": {*_MOTION, "counts", "proofs"},
     "hits": {*_MOTION, "counts", "clocked", "proofs"},
     "settles": {*_MOTION, "limits", "margin", "bound", "falls", "proofs"},
+    "root": {"by", "at", "of", "low", "high", "rise", "proofs"},
     "repeats": {"first", "after", "new", "proofs"},
     "joined": {*_MOTION, "limits", "at_once", "links", "proofs"},
     "reaches": {*_MOTION, "many", "most", "bits", "when", "gaps", "steps"},
     "encloses": {*_MOTION, "time", "steps"},
     "comes_back": {*_MOTION, "back"},
     "tells": {*_MOTION, "endings", "method"},
+    "no_closed_orbit": {*_MOTION, "weight", "proofs"},
 }
 """The fields of a statement that each rule reads, beside those in `_CLAIMS` and `_GATED`."""
 _OPEN = {"numbers": frozenset({"proofs"}), "tells": frozenset({"method"})}
@@ -2793,8 +2802,10 @@ def _read_statement(data: Json) -> Statement:
         varies=set(varies),
         grows=grows if data["rule"] == "each_n" else None,
         time=time,
+        root_at=data["at"] if data["rule"] == "root" and type(data.get("at")) is int else -1,
         endings=_read_endings(data["endings"], atoms) if data["rule"] == "tells" else [],
         open=" ".join(data["open"].split()) if "open" in data else "",
+        weight=_polynomial(data["weight"], n) if data["rule"] == "no_closed_orbit" else None,
     )
     if statement.rule == "tells":
         _ask_what_it_tells(statement)
@@ -2897,12 +2908,14 @@ def _check(statement: Statement, data: Json, before: Sequence[Statement]) -> Non
         "returns": _check_returns,
         "hits": _check_hits,
         "settles": _check_settles,
+        "root": _check_root,
         "repeats": _check_repeats,
         "joined": _check_joined,
         "reaches": _check_reaches,
         "encloses": _check_encloses,
         "comes_back": _check_comes_back,
         "tells": _check_tells,
+        "no_closed_orbit": _check_no_closed_orbit,
     }
     _ask(statement.rule in rules, f"there is no rule {statement.rule!r}")
     rules[statement.rule](statement, data, before)
@@ -3394,6 +3407,98 @@ def _check_hits(s: Statement, data: Json, before: Sequence[Statement]) -> None:
     _check_fixed(s, level, rise, deadline)
 
 
+def _check_root(s: Statement, data: Json, before: Sequence[Statement]) -> None:
+    """A formula that is rising has one root between two ends, if it is below zero at the first
+    and not below zero at the last.
+
+    The statement is: for every number of which `given` is true, there is a number `at`, with
+    `start <= at <= end` and the formula zero at `at`, and no other number from `start` to `end`
+    has the formula at zero. The statement is made here from the fields, and has to be the one that
+    the file has. Five things are shown, each by a proof of its own:
+
+    1. `start <= end`.
+    2. The formula is not above zero at `start`.
+    3. The formula is not below zero at `end`.
+    4. `rise` is above zero.
+    5. The formula less `rise` times `by` does not fall from `start` to `end`, by an `increases`
+       step that this checks is of that very formula and of those ends.
+
+    **Why that is enough.** By the step of 5, the formula has a value at each number from `start`
+    to `end`, and a rate there, so it is continuous there. The rate of the formula less `rise`
+    times `by` is not below zero at any point between, so the rate of the formula is at least
+    `rise`. By 2 and 3 the formula goes from not above zero to not below zero, so by the
+    intermediate value theorem it is zero at some `at` between. For two numbers x < y between the
+    ends, the mean value theorem gives that the formula at y less that at x is at least `rise`
+    times y - x, which by 4 is above zero. So there is no second root. The formula at `at` has a
+    value, as `at` is between the ends.
+
+    `at` and `by` are no number that anything else says a word of: not what is given, the ends, the
+    rise, and, for `at`, not the formula. Else `at` would be any number, and the proofs say nothing
+    of the number that `at` stands for. Nothing builds on a "root" statement, as the rule is not
+    among those that other rules use.
+    """
+    n = len(s.atoms)
+    _ask(not any((s.rates, s.fixed, s.start, s.throughout, s.always, s.limits)), "not for this")
+    by, at = data["by"], data["at"]
+    _ask_unknowns(s.atoms, [by, at])
+    _ask(by != at, "the unknown that runs is not the root")
+    _ask(s.atoms[by].above is None and s.atoms[at].above is None, "the root or runner has a bound")
+    poly, low, high, rise = (_polynomial(data[word], n) for word in ("of", "low", "high", "rise"))
+    _ask(_is_smooth(s.atoms, poly), "a root is only of a formula that has a rate")
+    ends = _unknowns(s.atoms, low, high, rise)
+    _ask(by not in ends and at not in ends, "an end or the rise is about the runner or the root")
+    _ask(at not in _unknowns(s.atoms, poly), "the formula is about the root")
+    _ask(
+        not {by, at} & _unknowns(s.atoms, *(of for _, of in s.given)),
+        "what is given is about the runner or the root",
+    )
+    place = _atom(at)
+    wanted = [
+        (">=", _add(place, low, -1)),
+        (">=", _add(high, place, -1)),
+        ("==", _at(s.atoms, poly, by, place)),
+    ]
+    _ask(
+        len(s.goal) == 3
+        and all(
+            a[0] == b[0] and _vanishes(s.atoms, _add(a[1], b[1], -1))
+            for a, b in zip(s.goal, wanted, strict=True)
+        ),
+        "a root says something else than it shows",
+    )
+    rising = _add(poly, _times(rise, _atom(by)), -1)
+    at_low, at_high = _at(s.atoms, poly, by, low), _at(s.atoms, poly, by, high)
+    gap = _add(_at(s.atoms, rising, by, high), _at(s.atoms, rising, by, low), -1)
+    _ask(len(data["proofs"]) == 5, "five things have to be shown")
+    for number, (steps, (kind, goal)) in enumerate(
+        zip(
+            data["proofs"],
+            (
+                (">=", _add(high, low, -1)),
+                (">=", _add({}, at_low, -1)),
+                (">=", at_high),
+                (">", rise),
+                (">=", gap),
+            ),
+            strict=True,
+        )
+    ):
+        run = _run(s, steps, before)
+        _allow(run, s.given)
+        _shows(run, kind, goal)
+        if number == 4:
+            _ask(
+                any(
+                    done[0] == by
+                    and run.same(done[1], low)
+                    and run.same(done[2], high)
+                    and run.same(done[3], rising)
+                    for done in run.increased
+                ),
+                "nothing shows that the formula rises between the ends",
+            )
+
+
 def _check_settles(s: Statement, data: Json, before: Sequence[Statement]) -> None:
     """What never rises, and never passes a floor that is fixed, has a greatest floor L.
 
@@ -3441,6 +3546,78 @@ def _check_settles(s: Statement, data: Json, before: Sequence[Statement]) -> Non
         _shows(run, ">=", goal, atoms)
     s.bounds.add(margin)
     _check_fixed(s, of, bound, _atom(limit), _atom(margin))
+
+
+def _check_no_closed_orbit(s: Statement, data: Json, before: Sequence[Statement]) -> None:
+    """No path of the motion closes inside the region: Bendixson and Dulac, with Green's theorem.
+
+    The statement has two rates, for two unknowns `x` and `y` that have no bound of their own, and
+    a weight `B`. The region is `throughout`: each claim is `>` or `>=` and linear in `x` and `y`
+    with only unknowns besides, so it is a half-plane and the region is convex. Nothing given is
+    about `x` or `y`. Suppose that a path closed in the region. It bounds a patch, which is in the
+    region as the region is convex. The field `(B p, B q)` is along the path wherever `(p, q)` is,
+    so its flux out of the patch is zero. By Green's theorem that flux is the integral over the
+    patch of the divergence, the slope of `B p` in `x` plus the slope of `B q` in `y`, which
+    is above zero everywhere in the region, or below it everywhere, so the integral is not zero.
+    That is a contradiction. It needs `B`, `p`, and `q` to be smooth, and `_is_smooth` takes only
+    atoms that are, where they have a value. They are asked to have a value in the whole region.
+
+    The divergence is worked out here from the formulas, and the one claim of `always` is it, or
+    its opposite, above zero. One proof shows that claim from `given` and `throughout`, and that
+    each atom of the three formulas and of the divergence has a value. `B` is not asked to be
+    above zero: the path goes along `(p, q)`, so it goes along any multiple `(B p, B q)` too, and
+    the flux of that is zero whatever `B` is.
+    """
+    _ask(not s.fixed and not s.start and not s.goal, "this is not about a moment")
+    _ask(len(s.rates) == 2, "it needs the rates of two unknowns")
+    x, y = sorted(s.rates)
+    plane = {x, y}
+    _ask(
+        all(s.atoms[atom].kind == "unknown" and s.atoms[atom].above is None for atom in plane),
+        "a place of the plane is an unknown with no bound of its own",
+    )
+    _ask(s.weight is not None, "it needs a weight")
+    assert s.weight is not None
+    for kind, of in s.throughout:
+        _ask(kind in (">", ">="), "the region is made of half-planes")
+        _ask(
+            all(s.atoms[atom].kind == "unknown" for atom in _atoms_in(of)),
+            "a half-plane is a formula in unknowns",
+        )
+        _ask(
+            all(sum(p for atom, p in monomial if atom in plane) <= 1 for monomial in of),
+            "the region is made of half-planes, so each claim is linear in the two places",
+        )
+    _ask(
+        not _unknowns(s.atoms, *(of for _, of in s.given)) & plane,
+        "what is given is about the places",
+    )
+    _ask(
+        len(s.always) == 1 and s.always[0][0] == ">", "one claim says that the divergence is above"
+    )
+    formulas = (s.weight, *s.rates.values())
+    _ask(
+        all(_is_smooth(s.atoms, one) for one in formulas),
+        "a weight and a rate are of unknowns, roots, one over, e, logs, and waves only",
+    )
+    needed = {atom for one in formulas for atom in _atoms_in(one)}
+    spread: Polynomial = {}
+    for place in (x, y):
+        slope = _change(s.atoms, _times(s.weight, s.rates[place]), {place: _number(1)}, needed)
+        spread = _add(spread, slope)
+    proofs = data["proofs"]
+    _ask(len(proofs) == 1, "one claim needs one proof")
+    run = Run(s.atoms, before, set())
+    run.go(proofs[0])
+    s.bounds |= run.bounds
+    _ask("moving" not in {step[0] for step in proofs[0]}, "nothing moves here")
+    _allow(run, [*s.given, *s.throughout])
+    goal = s.always[0][1]
+    _ask(
+        run.same(goal, spread) or run.same(goal, _times(_number(-1), spread)),
+        "it is not the divergence",
+    )
+    _shows(run, ">", goal, needed)
 
 
 def _check_repeats(s: Statement, data: Json, before: Sequence[Statement]) -> None:
@@ -4808,7 +4985,7 @@ def in_words(s: Statement) -> list[str]:
         f"{s.atoms[atom].name} changes at the rate {_formula_in_words(s.atoms, rate)}"
         for atom, rate in sorted(s.rates.items())
     ]
-    said = [*s.rates.values(), *s.limits.values()]
+    said = [*s.rates.values(), *s.limits.values(), *([s.weight] if s.weight is not None else [])]
     said += [of for _, of in [*s.given, *s.always, *s.start, *s.throughout, *s.goal]]
     said += [of for _, of in [*s.each, *s.large]]
     said += [of for steps, when in s.events for of in [*steps.values(), *(f for _, f in when)]]
@@ -4863,7 +5040,10 @@ def in_words(s: Statement) -> list[str]:
     # A later moment comes only if the motion does not end first, unless that was shown.
     unless = "" if s.sure else ", unless the motion ends first"
     waits = bool(s.goal) and not s.at_once
+    if s.rule == "no_closed_orbit" and s.weight is not None:
+        lines.append(f"both rates are weighed by {_formula_in_words(s.atoms, s.weight)}")
     words = {
+        "no_closed_orbit": "so, no path closes in the region, as their divergence, or minus it, is",
         "numbers": "so",
         "cases": "so",
         "each_n": "so",
@@ -4877,6 +5057,8 @@ def in_words(s: Statement) -> list[str]:
     if encloses:
         lines.append(f"there is one motion from the start, and it goes on for the time {s.time}")
         goal = f"so, at the moment {s.time}"
+    elif s.rule == "root":
+        goal = f"so, there is exactly one number {s.atoms[s.root_at].name} with"
     elif s.at_once:
         goal = "so, at that moment too"
     elif s.rule == "comes_back":
@@ -4886,7 +5068,14 @@ def in_words(s: Statement) -> list[str]:
         goal = f"so, at the start or later{unless}"
     for word, found in (
         ("given", [*s.given, *above]),
-        ("at every step" if s.rule == "repeats" else "at every moment", s.throughout),
+        (
+            "at every step"
+            if s.rule == "repeats"
+            else "at every place"
+            if s.rule == "no_closed_orbit"
+            else "at every moment",
+            s.throughout,
+        ),
         ("at first", s.start),
         (goal, s.goal),
         (f"so, at every moment up to {s.time}" if encloses else words.get(s.rule, "so"), s.always),

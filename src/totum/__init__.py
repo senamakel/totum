@@ -77,6 +77,7 @@ from totum.prover import (
     lasts,
     least,
     lift_angle,
+    no_closed_orbit,
     pi_angle,
     repeats,
     returns,
@@ -88,8 +89,9 @@ from totum.prover import (
 from totum.questions import Question, Verdict, question
 from totum.records import Record, record
 from totum.reductions import Reduction, reduction
+from totum.roots import root_between
 from totum.sequences import Sequence, dna, protein, read_fasta, rna
-from totum.series import geometric_sum, power_series_tail
+from totum.series import counted_geometric_sum, geometric_sum, power_series_tail
 from totum.smiles import read_smiles, write_smiles
 from totum.turns import Algebraic, turn
 from totum.units import Quantity, agrees, digits, measured, quantity
@@ -155,6 +157,7 @@ __all__ = [
     "conserved",
     "cos",
     "count",
+    "counted_geometric_sum",
     "cross",
     "describe",
     "det",
@@ -199,6 +202,7 @@ __all__ = [
     "measured",
     "mechanism",
     "molecule",
+    "no_closed_orbit",
     "norm_squared",
     "phase",
     "pi",
@@ -221,6 +225,7 @@ __all__ = [
     "ring",
     "rising",
     "rna",
+    "root_between",
     "rule",
     "same_bonds",
     "sample",

@@ -1259,8 +1259,15 @@ def _say(table: _Table, shown: Shown) -> None:
         return  # `atoms_to_follow` does this, in the order in which the motion was followed.
     if shown.rates is not None:
         _motion(table, shown)
+    if shown.weight is not None:
+        table.formula(shown.weight)
     for formula in (shown.limits or {}).values():
         table.formula(formula)
+    if shown.root is not None:
+        table.name(_names[_runner_number(shown.root.runner)])
+        table.name(_names[_runner_number(shown.root.at)])
+        for formula in (shown.root.of, shown.root.start, shown.root.end, shown.root.rise):
+            table.formula(formula)
     for values in (shown.steps.first, shown.steps.after) if shown.steps is not None else ():
         for number, formula in values.items():
             table.name(_names[number])
@@ -1532,6 +1539,24 @@ def _write_hits(book: Book, table: _Table, shown: Shown) -> dict[str, Any]:
     return {**data, "counts": [_data(level), _data(rise)], "clocked": clocked, "proofs": proofs}
 
 
+def _write_root(book: Book, table: _Table, shown: Shown) -> dict[str, Any]:
+    """What the root is of, where it runs, the ends and the rise, and the five proofs."""
+    told = shown.root
+    if told is None:
+        raise NotWritten("a root does not say what it is the root of")
+    whole = _one_of(shown.given)
+    proofs = [_Writer(book, table, whole).end(proof) for proof in _proofs(shown)]
+    return {
+        "by": table.name(_names[_runner_number(told.runner)]),
+        "at": table.name(_names[_runner_number(told.at)]),
+        "of": _data(table.formula(told.of)),
+        "low": _data(table.formula(told.start)),
+        "high": _data(table.formula(told.end)),
+        "rise": _data(table.formula(told.rise)),
+        "proofs": proofs,
+    }
+
+
 def _write_settles(book: Book, table: _Table, shown: Shown) -> dict[str, Any]:
     """That the formula never passes its bound, and that it never turns back."""
     rates, data = _motion(table, shown)
@@ -1571,6 +1596,25 @@ def _write_repeats(book: Book, table: _Table, shown: Shown) -> dict[str, Any]:
     first, after = pairs(steps.first), pairs(steps.after)
     new = [table.name(_names[number]) for number in sorted(steps.fresh)]
     return {"first": first, "after": after, "new": new, "proofs": proofs}
+
+
+def _write_no_closed_orbit(book: Book, table: _Table, shown: Shown) -> dict[str, Any]:
+    """The rates and the weight, and the proof that the divergence keeps its sign in the region.
+
+    The checker works the divergence out itself, so the proof is written to end with it.
+    """
+    if shown.weight is None:
+        raise NotWritten("a proof that there is no closed orbit does not say its weight")
+    rates, data = _motion(table, shown)
+    weight = table.formula(shown.weight)
+    (x, p), (y, q) = sorted(rates.items())
+    needed: set[int] = {atom for formula in (weight, p, q) for atom in _atoms_in(formula)}
+    for place, rate in ((x, p), (y, q)):
+        needed |= _rate_of(table, _times(weight, rate), {place: _ONE})[1]
+    whole = _one_of([*shown.given, *shown.throughout])
+    [proof] = _proofs(shown)
+    writer = _Writer(book, table, whole, frozenset(rates))
+    return {**data, "weight": _data(weight), "proofs": [writer.end(proof, needed)]}
 
 
 def _write_joined(book: Book, table: _Table, shown: Shown) -> dict[str, Any]:
@@ -1898,6 +1942,7 @@ _WRITE: dict[str, Callable[[Book, _Table, Shown], dict[str, Any]]] = {
     "happens": _write_happens,
     "returns": _write_returns,
     "hits": _write_hits,
+    "root": _write_root,
     "settles": _write_settles,
     "repeats": _write_repeats,
     "joined": _write_joined,
@@ -1905,4 +1950,5 @@ _WRITE: dict[str, Callable[[Book, _Table, Shown], dict[str, Any]]] = {
     "encloses": _write_encloses,
     "comes_back": _write_comes_back,
     "tells": _write_tells,
+    "no_closed_orbit": _write_no_closed_orbit,
 }
